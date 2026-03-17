@@ -1,0 +1,26 @@
+{
+  "name": "block-reminder-board",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@gear-js/api": "^0.44.1",
+    "@polkadot/extension-dapp": "^0.49.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sails-js": "^0.5.1",
+    "sails-js-parser": "^0.5.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.11",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.2",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10"
+  }
+}

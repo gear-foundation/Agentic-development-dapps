@@ -1,0 +1,12 @@
+# Rust build artifacts (keep only final wasm/idl in target/)
+target/**
+!target/block-reminder-board.idl
+!target/block_reminder_board.opt.wasm
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+
+# macOS
+.DS_Store

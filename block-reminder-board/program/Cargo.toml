@@ -1,0 +1,20 @@
+[package]
+name = "block-reminder-board"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+# sails-rs defaults include the "gstd" feature, which is what we need
+# for exec::block_height(), msg::source(), msg::send_bytes_with_gas_delayed()
+[dependencies]
+sails-rs = "0.10"
+
+[build-dependencies]
+sails-rs = { version = "0.10", features = ["wasm-builder"] }
+
+[dev-dependencies]
+# "gtest" feature re-exports the gtest crate and enables System/Program/RunResult
+sails-rs = { version = "0.10", features = ["gtest"] }
+tokio = { version = "1", features = ["rt", "macros"] }

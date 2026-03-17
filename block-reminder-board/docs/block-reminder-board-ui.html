@@ -1,0 +1,1909 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Block Reminder Board · Vara Network</title>
+
+  <!-- ============================================================
+       IMPLEMENTATION NOTES FOR CLAUDE CODE
+       ============================================================
+       Program ID : 0x345436e58596837b6c21870650ce06e7cd99dbda025f5257fe52f962afd1a324
+       Network RPC: wss://testnet.vara.network
+       IDL        : block-reminder-board.idl (in repo root or /idl)
+
+       Required packages:
+         @gear-js/api       — GearApi, GearKeyring
+         @gear-js/react-hooks (or plain hooks) — optional
+         sails-js           — Sails class for typed IDL interaction
+         @polkadot/extension-dapp — web3Enable, web3Accounts
+         @polkadot/util     — hexToU8a, u8aToHex
+
+       Key interaction pattern (sails-js):
+         const api    = await GearApi.create({ providerAddress: RPC_URL });
+         const sails  = await Sails.new();
+         await sails.setProgramId(PROGRAM_ID);
+         await sails.parseIdl(IDL_STRING);            // load IDL text
+         const program = sails.services.ReminderBoard; // typed service
+
+         // Query (no gas):
+         const reminders = await program.queries.ListMyReminders.run(
+           signerAddress, undefined, []
+         );
+
+         // Command (needs gas, signer):
+         const tx = program.functions.ScheduleReminder.encodeCall(title, afterBlocks);
+         const extrinsic = api.message.send({ destination: PROGRAM_ID, payload: tx, gasLimit, value: 0 });
+         await extrinsic.signAndSend(signer, ({ status }) => { ... });
+
+       Current block subscription:
+         api.rpc.chain.subscribeNewHeads((header) => {
+           setCurrentBlock(header.number.toNumber());
+         });
+
+       Events subscription:
+         api.query.system.events((events) => { ... filter by programId ... });
+
+       STATIC DEMO STATE (replace with real API calls):
+         - currentBlock: shown as incrementing number
+         - reminders: hardcoded array → fetch from ListMyReminders
+         - wallet: null → connect via polkadot extension
+  ============================================================ -->
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet" />
+
+  <style>
+    /* ─────────────────────────────────────────────────────────────
+       DESIGN TOKENS
+    ───────────────────────────────────────────────────────────── */
+    :root {
+      --bg-0:       #080809;
+      --bg-1:       #0f0f12;
+      --bg-2:       #161619;
+      --bg-3:       #1e1e23;
+      --bg-4:       #26262d;
+
+      --amber:      #f0a500;
+      --amber-dim:  #a87200;
+      --amber-glow: rgba(240, 165, 0, 0.12);
+      --amber-soft: rgba(240, 165, 0, 0.06);
+
+      --teal:       #00c8b0;
+      --teal-dim:   #008c7c;
+      --teal-glow:  rgba(0, 200, 176, 0.10);
+
+      --red:        #e05252;
+      --red-glow:   rgba(224, 82, 82, 0.10);
+
+      --text-0:     #f5f1ec;
+      --text-1:     #cec6bc;
+      --text-2:     #9e9488;
+      --text-3:     #6b6358;
+
+      --border:     rgba(255, 255, 255, 0.06);
+      --border-lit: rgba(240, 165, 0, 0.25);
+
+      --font-display: 'Cormorant Garamond', Georgia, serif;
+      --font-mono:    'JetBrains Mono', 'Fira Code', monospace;
+
+      --radius-sm: 4px;
+      --radius-md: 8px;
+      --radius-lg: 14px;
+
+      --transition: 220ms cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       RESET & BASE
+    ───────────────────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html { font-size: 16px; -webkit-font-smoothing: antialiased; }
+
+    body {
+      background: var(--bg-0);
+      color: var(--text-0);
+      font-family: var(--font-mono);
+      font-size: 15px;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* Subtle noise texture */
+    body::before {
+      content: '';
+      position: fixed; inset: 0;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.6;
+    }
+
+    /* Horizontal scan lines */
+    body::after {
+      content: '';
+      position: fixed; inset: 0;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0,0,0,0.03) 2px,
+        rgba(0,0,0,0.03) 4px
+      );
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       LAYOUT
+    ───────────────────────────────────────────────────────────── */
+    .app {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      min-height: 100vh;
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       TOP BAR
+    ───────────────────────────────────────────────────────────── */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 32px;
+      height: 60px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(8, 8, 9, 0.85);
+      backdrop-filter: blur(12px);
+      position: sticky; top: 0;
+      z-index: 100;
+    }
+
+    .logo {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .logo-mark {
+      font-family: var(--font-display);
+      font-size: 22px;
+      font-weight: 300;
+      font-style: italic;
+      color: var(--text-0);
+      letter-spacing: -0.02em;
+    }
+
+    .logo-mark span {
+      color: var(--amber);
+    }
+
+    .logo-sub {
+      font-size: 10px;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--text-2);
+    }
+
+    /* Block counter in topbar */
+    .block-ticker {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 14px;
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .block-ticker-label {
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--text-2);
+    }
+
+    .block-ticker-value {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--amber);
+      min-width: 60px;
+      text-align: right;
+    }
+
+    /* Pulse dot */
+    .pulse-dot {
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      background: var(--teal);
+      box-shadow: 0 0 0 0 rgba(0, 200, 176, 0.6);
+      animation: pulse 2s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(0, 200, 176, 0.6); }
+      50%       { box-shadow: 0 0 0 5px rgba(0, 200, 176, 0); }
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    /* Wallet button */
+    .wallet-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 16px;
+      background: transparent;
+      border: 1px solid var(--border-lit);
+      border-radius: var(--radius-sm);
+      color: var(--amber);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+      transition: var(--transition);
+    }
+
+    .wallet-btn:hover {
+      background: var(--amber-glow);
+      border-color: var(--amber);
+    }
+
+    .wallet-btn.connected {
+      border-color: var(--teal-dim);
+      color: var(--teal);
+    }
+
+    .wallet-btn.connected:hover {
+      background: var(--teal-glow);
+    }
+
+    .wallet-btn svg { width: 14px; height: 14px; }
+
+    /* ─────────────────────────────────────────────────────────────
+       MAIN CONTENT
+    ───────────────────────────────────────────────────────────── */
+    .main {
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      gap: 0;
+      max-width: 1280px;
+      margin: 0 auto;
+      width: 100%;
+      padding: 40px 32px;
+      align-items: start;
+    }
+
+    @media (max-width: 900px) {
+      .main { grid-template-columns: 1fr; padding: 24px 16px; }
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       LEFT COLUMN — SCHEDULE PANEL
+    ───────────────────────────────────────────────────────────── */
+    .panel-left {
+      padding-right: 40px;
+      border-right: 1px solid var(--border);
+    }
+
+    @media (max-width: 900px) {
+      .panel-left { padding-right: 0; border-right: none; border-bottom: 1px solid var(--border); padding-bottom: 32px; margin-bottom: 32px; }
+    }
+
+    .section-heading {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 400;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: var(--text-2);
+      margin-bottom: 24px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .section-heading::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+
+    /* Big display heading */
+    .display-heading {
+      font-family: var(--font-display);
+      font-size: 46px;
+      font-weight: 300;
+      line-height: 1.05;
+      letter-spacing: -0.03em;
+      color: var(--text-0);
+      margin-bottom: 8px;
+    }
+
+    .display-heading em {
+      font-style: italic;
+      color: var(--amber);
+    }
+
+    .display-subtext {
+      font-size: 14px;
+      color: var(--text-2);
+      line-height: 1.6;
+      margin-bottom: 36px;
+      max-width: 300px;
+    }
+
+    /* ─── FORM ─── */
+    .form {
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .form-label {
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--text-2);
+    }
+
+    .form-input {
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 11px 14px;
+      color: var(--text-0);
+      font-family: var(--font-mono);
+      font-size: 15px;
+      outline: none;
+      transition: var(--transition);
+      width: 100%;
+    }
+
+    .form-input::placeholder { color: var(--text-3); }
+
+    .form-input:focus {
+      border-color: var(--amber-dim);
+      background: var(--bg-3);
+      box-shadow: 0 0 0 3px var(--amber-soft);
+    }
+
+    /* Blocks slider */
+    .slider-wrapper {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .slider-display {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .slider-value {
+      font-family: var(--font-display);
+      font-size: 40px;
+      font-weight: 300;
+      line-height: 1;
+      color: var(--amber);
+    }
+
+    .slider-unit {
+      font-size: 14px;
+      color: var(--text-2);
+      letter-spacing: 0.08em;
+    }
+
+    .slider-estimate {
+      font-size: 13px;
+      color: var(--text-2);
+      margin-top: 2px;
+    }
+
+    .slider-estimate span {
+      color: var(--teal);
+    }
+
+    .form-range {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 2px;
+      background: var(--bg-4);
+      border-radius: 2px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .form-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px; height: 16px;
+      border-radius: 50%;
+      background: var(--amber);
+      box-shadow: 0 0 10px var(--amber-dim);
+      cursor: pointer;
+      transition: transform 0.15s;
+    }
+
+    .form-range::-webkit-slider-thumb:hover {
+      transform: scale(1.3);
+    }
+
+    /* Manual input for blocks */
+    .blocks-manual {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .blocks-manual input[type=number] {
+      width: 90px;
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      color: var(--text-0);
+      font-family: var(--font-mono);
+      font-size: 14px;
+      outline: none;
+      transition: var(--transition);
+    }
+
+    .blocks-manual input[type=number]:focus {
+      border-color: var(--amber-dim);
+      background: var(--bg-3);
+    }
+
+    .blocks-manual-label {
+      font-size: 13px;
+      color: var(--text-2);
+    }
+
+    /* Presets */
+    .presets {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .preset-btn {
+      padding: 5px 12px;
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text-2);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      cursor: pointer;
+      transition: var(--transition);
+      letter-spacing: 0.04em;
+    }
+
+    .preset-btn:hover {
+      border-color: var(--amber-dim);
+      color: var(--amber);
+      background: var(--amber-soft);
+    }
+
+    /* Gas info */
+    .gas-info {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 14px;
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      color: var(--text-2);
+    }
+
+    .gas-info svg { color: var(--amber-dim); flex-shrink: 0; }
+
+    /* Submit button */
+    .submit-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 15px 24px;
+      background: var(--amber);
+      border: none;
+      border-radius: var(--radius-sm);
+      color: var(--bg-0);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: var(--transition);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .submit-btn::after {
+      content: '';
+      position: absolute; inset: 0;
+      background: linear-gradient(to right, transparent, rgba(255,255,255,0.1), transparent);
+      transform: translateX(-100%);
+      transition: transform 0.5s ease;
+    }
+
+    .submit-btn:hover {
+      background: #ffc133;
+      box-shadow: 0 0 24px rgba(240, 165, 0, 0.35);
+    }
+
+    .submit-btn:hover::after {
+      transform: translateX(100%);
+    }
+
+    .submit-btn:disabled {
+      background: var(--bg-3);
+      color: var(--text-3);
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    .submit-btn svg { width: 15px; height: 15px; }
+
+    /* Loading state */
+    .submit-btn.loading svg {
+      animation: spin 1s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ─────────────────────────────────────────────────────────────
+       RIGHT COLUMN — REMINDERS LIST
+    ───────────────────────────────────────────────────────────── */
+    .panel-right {
+      padding-left: 40px;
+    }
+
+    @media (max-width: 900px) {
+      .panel-right { padding-left: 0; }
+    }
+
+    /* Filter tabs */
+    .filter-tabs {
+      display: flex;
+      gap: 2px;
+      margin-bottom: 28px;
+      background: var(--bg-2);
+      border-radius: var(--radius-sm);
+      padding: 3px;
+      width: fit-content;
+    }
+
+    .filter-tab {
+      padding: 6px 16px;
+      background: transparent;
+      border: none;
+      border-radius: 3px;
+      color: var(--text-2);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.06em;
+      cursor: pointer;
+      transition: var(--transition);
+    }
+
+    .filter-tab.active {
+      background: var(--bg-4);
+      color: var(--text-0);
+    }
+
+    .filter-tab:hover:not(.active) {
+      color: var(--text-1);
+    }
+
+    /* Reminders list */
+    .reminders-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    /* Reminder card */
+    .reminder-card {
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 12px;
+      transition: var(--transition);
+      position: relative;
+      overflow: hidden;
+      animation: slideIn 0.35s cubic-bezier(0.4, 0, 0.2, 1) both;
+    }
+
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    .reminder-card::before {
+      content: '';
+      position: absolute;
+      left: 0; top: 0; bottom: 0;
+      width: 3px;
+      border-radius: 3px 0 0 3px;
+      background: var(--border);
+    }
+
+    .reminder-card.active::before   { background: var(--amber); }
+    .reminder-card.triggered::before { background: var(--teal); }
+    .reminder-card.canceled::before  { background: var(--text-3); }
+
+    .reminder-card:hover {
+      border-color: rgba(255, 255, 255, 0.1);
+      background: var(--bg-2);
+    }
+
+    /* Progress glow for active */
+    .reminder-card.active::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(135deg, var(--amber-soft) 0%, transparent 60%);
+      pointer-events: none;
+    }
+
+    .reminder-body { display: flex; flex-direction: column; gap: 8px; }
+
+    .reminder-title {
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 300;
+      letter-spacing: -0.01em;
+      color: var(--text-0);
+      line-height: 1.2;
+    }
+
+    .reminder-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .reminder-id {
+      font-size: 12px;
+      color: var(--text-3);
+      letter-spacing: 0.06em;
+    }
+
+    .reminder-id span { color: var(--text-2); }
+
+    .reminder-block-info {
+      display: flex;
+      gap: 14px;
+      font-size: 13px;
+      color: var(--text-2);
+    }
+
+    .block-val { color: var(--text-1); font-weight: 500; }
+    .block-val.amber { color: var(--amber); }
+
+    /* Progress bar */
+    .progress-bar-wrapper {
+      margin-top: 4px;
+    }
+
+    .progress-bar-track {
+      height: 2px;
+      background: var(--bg-4);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .progress-bar-fill {
+      height: 100%;
+      border-radius: 2px;
+      background: linear-gradient(to right, var(--amber-dim), var(--amber));
+      transition: width 0.8s ease;
+    }
+
+    .progress-label {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--text-2);
+    }
+
+    .progress-label .blocks-left { color: var(--amber); font-weight: 500; }
+
+    /* Status badge */
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 3px;
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      font-weight: 500;
+    }
+
+    .status-badge.active    { background: var(--amber-glow);  color: var(--amber);  border: 1px solid rgba(240,165,0,0.2); }
+    .status-badge.triggered { background: var(--teal-glow);   color: var(--teal);   border: 1px solid rgba(0,200,176,0.2); }
+    .status-badge.canceled  { background: transparent;         color: var(--text-3); border: 1px solid var(--border); }
+
+    .status-dot {
+      width: 5px; height: 5px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .active .status-dot    { background: var(--amber); animation: pulse 1.8s ease-in-out infinite; }
+    .triggered .status-dot { background: var(--teal); }
+    .canceled .status-dot  { background: var(--text-3); }
+
+    /* Right side actions */
+    .reminder-actions {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      justify-content: space-between;
+    }
+
+    .cancel-btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text-2);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      cursor: pointer;
+      transition: var(--transition);
+      text-transform: uppercase;
+    }
+
+    .cancel-btn:hover {
+      border-color: var(--red);
+      color: var(--red);
+      background: var(--red-glow);
+    }
+
+    .cancel-btn svg { width: 12px; height: 12px; }
+
+    /* Triggered / Canceled state visual */
+    .reminder-card.triggered .reminder-title { color: var(--text-1); }
+    .reminder-card.canceled  .reminder-title { color: var(--text-2); text-decoration: line-through; text-decoration-color: var(--text-3); }
+
+    /* Empty state */
+    .empty-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 64px 32px;
+      text-align: center;
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-lg);
+      gap: 12px;
+    }
+
+    .empty-icon {
+      width: 56px; height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      background: var(--bg-2);
+      color: var(--text-3);
+      margin-bottom: 4px;
+    }
+
+    .empty-title {
+      font-family: var(--font-display);
+      font-size: 22px;
+      font-weight: 300;
+      color: var(--text-2);
+    }
+
+    .empty-sub {
+      font-size: 11px;
+      color: var(--text-3);
+      max-width: 240px;
+      line-height: 1.6;
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       STATS ROW
+    ───────────────────────────────────────────────────────────── */
+    .stats-row {
+      display: flex;
+      gap: 16px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+
+    .stat-chip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .stat-count {
+      font-family: var(--font-display);
+      font-size: 24px;
+      font-weight: 300;
+      line-height: 1;
+    }
+
+    .stat-count.amber  { color: var(--amber); }
+    .stat-count.teal   { color: var(--teal); }
+    .stat-count.muted  { color: var(--text-2); }
+
+    .stat-label {
+      font-size: 10px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-2);
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       TOAST NOTIFICATIONS
+    ───────────────────────────────────────────────────────────── */
+    .toast-container {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      z-index: 999;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .toast {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 14px 16px;
+      background: var(--bg-3);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      min-width: 280px;
+      max-width: 380px;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+      animation: toastIn 0.3s cubic-bezier(0.4, 0, 0.2, 1) both;
+      pointer-events: all;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .toast::before {
+      content: '';
+      position: absolute;
+      left: 0; top: 0; bottom: 0;
+      width: 3px;
+    }
+
+    .toast.success::before { background: var(--teal); }
+    .toast.error::before   { background: var(--red); }
+    .toast.info::before    { background: var(--amber); }
+
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateX(24px); }
+      to   { opacity: 1; transform: translateX(0); }
+    }
+
+    .toast-icon { flex-shrink: 0; margin-top: 1px; }
+    .toast.success .toast-icon { color: var(--teal); }
+    .toast.error   .toast-icon { color: var(--red); }
+    .toast.info    .toast-icon { color: var(--amber); }
+
+    .toast-body { flex: 1; }
+
+    .toast-title {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-0);
+      margin-bottom: 2px;
+    }
+
+    .toast-msg {
+      font-size: 11px;
+      color: var(--text-2);
+      line-height: 1.5;
+    }
+
+    .toast-close {
+      background: none;
+      border: none;
+      color: var(--text-3);
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      padding: 0;
+      flex-shrink: 0;
+    }
+
+    .toast-close:hover { color: var(--text-1); }
+
+    /* Progress countdown bar in toast */
+    .toast-progress {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      height: 2px;
+      background: var(--border);
+    }
+
+    .toast-progress-fill {
+      height: 100%;
+      background: var(--teal);
+      animation: toastProgress 4s linear forwards;
+    }
+
+    .toast.error .toast-progress-fill { background: var(--red); }
+    .toast.info  .toast-progress-fill { background: var(--amber); }
+
+    @keyframes toastProgress {
+      from { width: 100%; }
+      to   { width: 0%; }
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       FOOTER
+    ───────────────────────────────────────────────────────────── */
+    .footer {
+      border-top: 1px solid var(--border);
+      padding: 16px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      color: var(--text-3);
+      letter-spacing: 0.06em;
+    }
+
+    .footer a {
+      color: var(--text-2);
+      text-decoration: none;
+      transition: color var(--transition);
+    }
+
+    .footer a:hover { color: var(--amber); }
+
+    .footer-links {
+      display: flex;
+      gap: 20px;
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       WALLET MODAL (overlay)
+    ───────────────────────────────────────────────────────────── */
+    .modal-overlay {
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,0.75);
+      backdrop-filter: blur(4px);
+      z-index: 200;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+
+    .modal-overlay.open {
+      opacity: 1;
+      pointer-events: all;
+    }
+
+    .modal {
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 32px;
+      width: 380px;
+      max-width: calc(100vw - 32px);
+      transform: translateY(12px);
+      transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .modal-overlay.open .modal { transform: translateY(0); }
+
+    .modal-title {
+      font-family: var(--font-display);
+      font-size: 28px;
+      font-weight: 300;
+      margin-bottom: 6px;
+      letter-spacing: -0.02em;
+    }
+
+    .modal-sub {
+      font-size: 11px;
+      color: var(--text-2);
+      margin-bottom: 28px;
+      line-height: 1.6;
+    }
+
+    .account-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .account-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 14px;
+      background: var(--bg-3);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: var(--transition);
+    }
+
+    .account-item:hover {
+      border-color: var(--amber-dim);
+      background: var(--bg-4);
+    }
+
+    .account-avatar {
+      width: 32px; height: 32px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--amber-dim), var(--teal-dim));
+      flex-shrink: 0;
+    }
+
+    .account-name {
+      font-size: 13px;
+      color: var(--text-0);
+    }
+
+    .account-addr {
+      font-size: 10px;
+      color: var(--text-2);
+      font-family: var(--font-mono);
+      margin-top: 2px;
+    }
+
+    .modal-close-btn {
+      width: 100%;
+      padding: 10px;
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text-2);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      cursor: pointer;
+      transition: var(--transition);
+    }
+
+    .modal-close-btn:hover {
+      background: var(--bg-3);
+      color: var(--text-0);
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       TX PENDING OVERLAY (when tx is in-flight)
+    ───────────────────────────────────────────────────────────── */
+    .tx-overlay {
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,0.6);
+      backdrop-filter: blur(4px);
+      z-index: 300;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 16px;
+      text-align: center;
+    }
+
+    .tx-overlay.show { display: flex; }
+
+    .tx-spinner {
+      width: 48px; height: 48px;
+      border: 2px solid var(--bg-4);
+      border-top-color: var(--amber);
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+
+    .tx-label {
+      font-family: var(--font-display);
+      font-size: 22px;
+      font-weight: 300;
+      color: var(--text-1);
+    }
+
+    .tx-sub {
+      font-size: 11px;
+      color: var(--text-2);
+    }
+
+    /* ─────────────────────────────────────────────────────────────
+       CONNECTED WALLET BADGE
+    ───────────────────────────────────────────────────────────── */
+    .wallet-address {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 11px;
+      color: var(--text-2);
+    }
+
+    .wallet-address .dot {
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      background: var(--teal);
+    }
+
+  </style>
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ═══════════════════════════════════════════════
+       TOP BAR
+  ═══════════════════════════════════════════════ -->
+  <header class="topbar">
+    <div class="logo">
+      <span class="logo-mark">Block <em>Reminder</em> Board</span>
+      <span class="logo-sub">Vara Network</span>
+    </div>
+
+    <div class="topbar-right">
+      <!-- Current block display -->
+      <div class="block-ticker">
+        <span class="pulse-dot"></span>
+        <span class="block-ticker-label">Block</span>
+        <!-- IMPLEMENTATION: replace inner text with live api.rpc.chain.subscribeNewHeads value -->
+        <span class="block-ticker-value" id="current-block">14,823,041</span>
+      </div>
+
+      <!-- Wallet connection button — toggles modal -->
+      <!-- IMPLEMENTATION:
+           - Not connected: show "Connect Wallet" button → open modal
+           - Connected: show truncated address + disconnect option
+      -->
+      <button class="wallet-btn" id="wallet-btn" onclick="toggleModal()">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 11a2 2 0 0 1 0 4"/><path d="M6 7V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2"/></svg>
+        Connect Wallet
+      </button>
+
+      <!-- IMPLEMENTATION: show this when wallet IS connected, hide wallet-btn -->
+      <!--
+      <div class="wallet-address">
+        <span class="dot"></span>
+        5GrwvaEF...7FmDiGhy
+      </div>
+      -->
+    </div>
+  </header>
+
+  <!-- ═══════════════════════════════════════════════
+       MAIN
+  ═══════════════════════════════════════════════ -->
+  <main class="main">
+
+    <!-- ───────────────────────────────────────────
+         LEFT: SCHEDULE FORM
+    ─────────────────────────────────────────────── -->
+    <section class="panel-left">
+      <p class="section-heading">New Reminder</p>
+
+      <h1 class="display-heading">
+        Set it.<br/>
+        <em>Forget</em> it.<br/>
+        Receive it.
+      </h1>
+      <p class="display-subtext">
+        Reminders live entirely on-chain. No servers, no cron jobs —
+        just a delayed self-message waking up at your target block.
+      </p>
+
+      <form class="form" id="schedule-form" onsubmit="handleSchedule(event)">
+
+        <!-- Title -->
+        <div class="form-field">
+          <label class="form-label" for="reminder-title">Reminder Title</label>
+          <input
+            class="form-input"
+            type="text"
+            id="reminder-title"
+            name="title"
+            placeholder="e.g. Stand-up meeting"
+            maxlength="128"
+            required
+          />
+        </div>
+
+        <!-- Blocks / timing -->
+        <div class="form-field">
+          <label class="form-label">Fire After</label>
+
+          <div class="slider-wrapper">
+            <!-- Big number display -->
+            <div class="slider-display">
+              <span class="slider-value" id="slider-display-val">120</span>
+              <div>
+                <div class="slider-unit">blocks</div>
+                <!-- IMPLEMENTATION: 1 block ≈ 3 sec on Vara; calculate from currentBlock -->
+                <div class="slider-estimate">≈ <span id="block-estimate">6 min</span> from now</div>
+              </div>
+            </div>
+
+            <!-- Range slider (1–2880 blocks = ~1 week) -->
+            <input
+              class="form-range"
+              type="range"
+              id="blocks-slider"
+              min="1"
+              max="2880"
+              value="120"
+              oninput="updateBlocksDisplay(this.value)"
+            />
+
+            <!-- Quick presets -->
+            <div class="presets">
+              <button type="button" class="preset-btn" onclick="setBlocks(20)">1 min</button>
+              <button type="button" class="preset-btn" onclick="setBlocks(120)">6 min</button>
+              <button type="button" class="preset-btn" onclick="setBlocks(600)">30 min</button>
+              <button type="button" class="preset-btn" onclick="setBlocks(1200)">1 hr</button>
+              <button type="button" class="preset-btn" onclick="setBlocks(2400)">2 hr</button>
+            </div>
+
+            <!-- Manual entry -->
+            <div class="blocks-manual">
+              <input
+                type="number"
+                id="blocks-manual"
+                min="1"
+                max="999999"
+                value="120"
+                oninput="syncManual(this.value)"
+              />
+              <span class="blocks-manual-label">blocks (manual entry)</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Gas info note -->
+        <div class="gas-info">
+          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+          <!-- IMPLEMENTATION: calculate gas estimate from sails gasForReply or gcalc.run() -->
+          Attach ≥ 5 GGAS to cover trigger gas reserve for the delayed self-message.
+        </div>
+
+        <!-- Submit -->
+        <!-- IMPLEMENTATION:
+             - disabled if no wallet connected
+             - on submit: call program.functions.ScheduleReminder.encodeCall(title, afterBlocks)
+             - show tx-overlay while waiting
+             - on success: show toast, refresh list
+        -->
+        <button
+          class="submit-btn"
+          type="submit"
+          id="submit-btn"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
+          Schedule Reminder
+        </button>
+
+      </form>
+    </section>
+
+    <!-- ───────────────────────────────────────────
+         RIGHT: REMINDERS LIST
+    ─────────────────────────────────────────────── -->
+    <section class="panel-right">
+      <p class="section-heading">My Reminders</p>
+
+      <!-- Stats -->
+      <div class="stats-row">
+        <!-- IMPLEMENTATION: derive these counts from the reminders array returned by ListMyReminders -->
+        <div class="stat-chip">
+          <span class="stat-count amber" id="count-active">2</span>
+          <span class="stat-label">Active</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-count teal" id="count-triggered">1</span>
+          <span class="stat-label">Triggered</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-count muted" id="count-canceled">0</span>
+          <span class="stat-label">Canceled</span>
+        </div>
+      </div>
+
+      <!-- Filter tabs -->
+      <div class="filter-tabs">
+        <button class="filter-tab active" onclick="setFilter('all', this)">All</button>
+        <button class="filter-tab" onclick="setFilter('active', this)">Active</button>
+        <button class="filter-tab" onclick="setFilter('triggered', this)">Triggered</button>
+        <button class="filter-tab" onclick="setFilter('canceled', this)">Canceled</button>
+      </div>
+
+      <!-- IMPLEMENTATION: render this list from ListMyReminders query result
+           Call query on load + after every tx + subscribe to events for live updates.
+           Re-call every N seconds while any reminders are Active to refresh block countdown.
+      -->
+      <div class="reminders-list" id="reminders-list">
+
+        <!-- ── DEMO: Active reminder 1 ── -->
+        <div class="reminder-card active" data-id="2" data-status="active">
+          <div class="reminder-body">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+              <span class="status-badge active">
+                <span class="status-dot"></span>
+                Active
+              </span>
+              <span class="reminder-id">ID: <span>002</span></span>
+            </div>
+            <p class="reminder-title">Weekly team stand-up</p>
+            <div class="reminder-block-info">
+              <span>Fires at block&nbsp;<span class="block-val amber">14,823,161</span></span>
+              <span>|</span>
+              <span>Scheduled at&nbsp;<span class="block-val">14,823,041</span></span>
+            </div>
+            <!-- Progress bar: (currentBlock - scheduleBlock) / (triggerBlock - scheduleBlock) -->
+            <div class="progress-bar-wrapper">
+              <div class="progress-bar-track">
+                <div class="progress-bar-fill" style="width: 48%"></div>
+              </div>
+              <div class="progress-label">
+                <span>48% elapsed</span>
+                <span><span class="blocks-left">62 blocks left</span> · ~3 min</span>
+              </div>
+            </div>
+          </div>
+          <div class="reminder-actions">
+            <!-- IMPLEMENTATION: on click call CancelReminder(id), disabled after cancel -->
+            <button class="cancel-btn" onclick="handleCancel(2)">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+              Cancel
+            </button>
+          </div>
+        </div>
+
+        <!-- ── DEMO: Active reminder 2 ── -->
+        <div class="reminder-card active" data-id="3" data-status="active">
+          <div class="reminder-body">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+              <span class="status-badge active">
+                <span class="status-dot"></span>
+                Active
+              </span>
+              <span class="reminder-id">ID: <span>003</span></span>
+            </div>
+            <p class="reminder-title">Review pull request #47</p>
+            <div class="reminder-block-info">
+              <span>Fires at block&nbsp;<span class="block-val amber">14,824,241</span></span>
+              <span>|</span>
+              <span>Scheduled at&nbsp;<span class="block-val">14,823,041</span></span>
+            </div>
+            <div class="progress-bar-wrapper">
+              <div class="progress-bar-track">
+                <div class="progress-bar-fill" style="width: 8%"></div>
+              </div>
+              <div class="progress-label">
+                <span>8% elapsed</span>
+                <span><span class="blocks-left">1,200 blocks left</span> · ~1 hr</span>
+              </div>
+            </div>
+          </div>
+          <div class="reminder-actions">
+            <button class="cancel-btn" onclick="handleCancel(3)">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+              Cancel
+            </button>
+          </div>
+        </div>
+
+        <!-- ── DEMO: Triggered reminder ── -->
+        <div class="reminder-card triggered" data-id="1" data-status="triggered">
+          <div class="reminder-body">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+              <span class="status-badge triggered">
+                <span class="status-dot"></span>
+                Triggered
+              </span>
+              <span class="reminder-id">ID: <span>001</span></span>
+            </div>
+            <p class="reminder-title">Morning check-in</p>
+            <div class="reminder-block-info">
+              <span>Fired at block&nbsp;<span class="block-val">14,822,641</span></span>
+            </div>
+          </div>
+          <div class="reminder-actions">
+            <!-- No action for triggered reminders -->
+            <span style="font-size:10px; color: var(--teal); letter-spacing:0.06em;">DONE ✓</span>
+          </div>
+        </div>
+
+        <!-- IMPLEMENTATION: Canceled card example (hidden by default if filter = active)
+        <div class="reminder-card canceled" data-id="0" data-status="canceled">
+          <div class="reminder-body">
+            <div style="display:flex; align-items:center; justify-content:space-between;">
+              <span class="status-badge canceled">
+                <span class="status-dot"></span>
+                Canceled
+              </span>
+              <span class="reminder-id">ID: <span>000</span></span>
+            </div>
+            <p class="reminder-title">Old task no longer needed</p>
+            <div class="reminder-block-info">
+              <span>Would have fired at&nbsp;<span class="block-val">14,820,000</span></span>
+            </div>
+          </div>
+          <div class="reminder-actions"></div>
+        </div>
+        -->
+
+      </div><!-- /reminders-list -->
+
+      <!-- EMPTY STATE: show when reminders-list is empty after filtering -->
+      <!--
+      <div class="empty-state">
+        <div class="empty-icon">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
+        </div>
+        <p class="empty-title">No reminders yet</p>
+        <p class="empty-sub">Schedule your first on-chain reminder using the form on the left.</p>
+      </div>
+      -->
+
+    </section>
+
+  </main>
+
+  <!-- ═══════════════════════════════════════════════
+       FOOTER
+  ═══════════════════════════════════════════════ -->
+  <footer class="footer">
+    <span>Block Reminder Board · Vara Testnet ·
+      <!-- IMPLEMENTATION: link to explorer for program -->
+      Program
+      <a href="https://idea.gear-tech.io/programs/0x8b3ab7fe164a85db1d5dc707ecda0a5921914685b77ed51734fa0743ffce3653?node=wss%3A%2F%2Frpc.vara.network" target="_blank">
+        0x8b3a…3653
+      </a>
+    </span>
+    <div class="footer-links">
+      <a href="https://vara.network" target="_blank">Vara Network</a>
+      <a href="https://gear-tech.io" target="_blank">Gear Protocol</a>
+      <a href="https://github.com" target="_blank">GitHub</a>
+    </div>
+  </footer>
+
+</div><!-- /app -->
+
+<!-- ═══════════════════════════════════════════════
+     WALLET MODAL
+═══════════════════════════════════════════════ -->
+<!-- IMPLEMENTATION:
+     1. web3Enable('Block Reminder Board')
+     2. const accounts = await web3Accounts()
+     3. render account list
+     4. on select: store as selectedAccount, update wallet-btn to connected state
+-->
+<div class="modal-overlay" id="wallet-modal">
+  <div class="modal">
+    <h2 class="modal-title">Connect <em style="font-style:italic; color:var(--amber)">Wallet</em></h2>
+    <p class="modal-sub">
+      Select a Polkadot.js account to sign transactions on Vara Network.
+    </p>
+
+    <div class="account-list" id="account-list">
+      <!-- Demo accounts — replace with web3Accounts() result -->
+      <div class="account-item" onclick="selectAccount('5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY')">
+        <div class="account-avatar"></div>
+        <div>
+          <div class="account-name">Alice</div>
+          <div class="account-addr">5Grw…utQY</div>
+        </div>
+      </div>
+      <div class="account-item" onclick="selectAccount('5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty')">
+        <div class="account-avatar" style="background:linear-gradient(135deg,#008c7c,#a87200)"></div>
+        <div>
+          <div class="account-name">Bob</div>
+          <div class="account-addr">5FHn…94ty</div>
+        </div>
+      </div>
+    </div>
+
+    <button class="modal-close-btn" onclick="closeModal()">Cancel</button>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════
+     TX PENDING OVERLAY
+═══════════════════════════════════════════════ -->
+<div class="tx-overlay" id="tx-overlay">
+  <div class="tx-spinner"></div>
+  <p class="tx-label">Waiting for transaction…</p>
+  <p class="tx-sub" id="tx-sub-label">Sending to Vara Network</p>
+</div>
+
+<!-- ═══════════════════════════════════════════════
+     TOAST CONTAINER
+═══════════════════════════════════════════════ -->
+<div class="toast-container" id="toast-container"></div>
+
+
+<!-- ═══════════════════════════════════════════════
+     DEMO JAVASCRIPT
+     (Replace with real GearJS / sails-js calls)
+═══════════════════════════════════════════════ -->
+<script>
+  /* ──────────────────────────────────────────────────
+     CONSTANTS — wire these to real implementations
+  ────────────────────────────────────────────────── */
+  const PROGRAM_ID = '0x8b3ab7fe164a85db1d5dc707ecda0a5921914685b77ed51734fa0743ffce3653';
+  const RPC_URL    = 'wss://rpc.vara.network';
+  const VARA_BLOCK_SECONDS = 3; // Vara produces ~1 block per 3s
+
+  /* ──────────────────────────────────────────────────
+     DEMO STATE
+  ────────────────────────────────────────────────── */
+  let currentBlock  = 14_823_041;
+  let selectedAccount = null;
+  let currentFilter = 'all';
+
+  /* ──────────────────────────────────────────────────
+     BLOCK TICKER DEMO (replace with subscribeNewHeads)
+  ────────────────────────────────────────────────── */
+  function formatBlock(n) {
+    return n.toLocaleString('en-US');
+  }
+
+  function tickBlock() {
+    currentBlock++;
+    document.getElementById('current-block').textContent = formatBlock(currentBlock);
+    updateBlockEstimate();
+  }
+
+  // Demo: increment every 3 seconds to simulate real Vara blocks
+  // IMPLEMENTATION: replace with api.rpc.chain.subscribeNewHeads
+  setInterval(tickBlock, 3000);
+
+  /* ──────────────────────────────────────────────────
+     SLIDER / BLOCKS CONTROLS
+  ────────────────────────────────────────────────── */
+  function updateBlocksDisplay(val) {
+    val = parseInt(val);
+    document.getElementById('slider-display-val').textContent = val.toLocaleString('en-US');
+    document.getElementById('blocks-manual').value = val;
+    updateBlockEstimate(val);
+  }
+
+  function updateBlockEstimate(blocks) {
+    blocks = blocks ?? parseInt(document.getElementById('blocks-slider').value);
+    const seconds = blocks * VARA_BLOCK_SECONDS;
+    let label;
+    if      (seconds < 60)      label = `${seconds}s`;
+    else if (seconds < 3600)    label = `${Math.round(seconds/60)} min`;
+    else if (seconds < 86400)   label = `${(seconds/3600).toFixed(1)} hr`;
+    else                        label = `${(seconds/86400).toFixed(1)} days`;
+    document.getElementById('block-estimate').textContent = label;
+  }
+
+  function syncManual(val) {
+    val = Math.max(1, parseInt(val) || 1);
+    const capped = Math.min(val, 2880);
+    document.getElementById('blocks-slider').value = capped;
+    document.getElementById('slider-display-val').textContent = val.toLocaleString('en-US');
+    updateBlockEstimate(val);
+  }
+
+  function setBlocks(n) {
+    document.getElementById('blocks-slider').value = Math.min(n, 2880);
+    document.getElementById('blocks-manual').value = n;
+    updateBlocksDisplay(n);
+  }
+
+  /* ──────────────────────────────────────────────────
+     WALLET MODAL
+  ────────────────────────────────────────────────── */
+  function toggleModal() {
+    document.getElementById('wallet-modal').classList.toggle('open');
+  }
+
+  function closeModal() {
+    document.getElementById('wallet-modal').classList.remove('open');
+  }
+
+  function selectAccount(addr) {
+    selectedAccount = addr;
+    closeModal();
+    const btn = document.getElementById('wallet-btn');
+    btn.textContent = addr.slice(0, 6) + '…' + addr.slice(-4);
+    btn.classList.add('connected');
+    showToast('success', 'Wallet Connected', `Account ${addr.slice(0,6)}…${addr.slice(-4)} selected`);
+  }
+
+  /* ──────────────────────────────────────────────────
+     FILTER TABS
+  ────────────────────────────────────────────────── */
+  function setFilter(filter, el) {
+    currentFilter = filter;
+    document.querySelectorAll('.filter-tab').forEach(t => t.classList.remove('active'));
+    el.classList.add('active');
+
+    // IMPLEMENTATION: re-render reminders list filtered by status
+    document.querySelectorAll('.reminder-card').forEach(card => {
+      const status = card.dataset.status;
+      if (filter === 'all' || status === filter) {
+        card.style.display = '';
+      } else {
+        card.style.display = 'none';
+      }
+    });
+  }
+
+  /* ──────────────────────────────────────────────────
+     SCHEDULE REMINDER
+     IMPLEMENTATION: replace body with real sails-js call
+  ────────────────────────────────────────────────── */
+  async function handleSchedule(e) {
+    e.preventDefault();
+
+    if (!selectedAccount) {
+      showToast('error', 'No Wallet', 'Please connect your wallet first.');
+      toggleModal();
+      return;
+    }
+
+    const title       = document.getElementById('reminder-title').value.trim();
+    const afterBlocks = parseInt(document.getElementById('blocks-manual').value) || 120;
+
+    if (!title) {
+      showToast('error', 'Missing Title', 'Please enter a reminder title.');
+      return;
+    }
+    if (afterBlocks < 1) {
+      showToast('error', 'Invalid Blocks', 'after_blocks must be ≥ 1.');
+      return;
+    }
+
+    /* ── IMPLEMENTATION START ──────────────────────────────────
+    showTxOverlay('Scheduling reminder…');
+    try {
+      const tx = program.functions.ScheduleReminder.encodeCall(title, afterBlocks);
+      const { gasInfo } = await api.program.calculateGas.handle(
+        selectedAccount, PROGRAM_ID, tx, 0, false
+      );
+      const extrinsic = api.message.send({
+        destination: PROGRAM_ID,
+        payload: tx,
+        gasLimit: gasInfo.min_limit * 12n / 10n,  // +20% buffer
+        value: 0,
+      });
+      await extrinsic.signAndSend(selectedAccount, ({ status, events }) => {
+        if (status.isInBlock) {
+          hideTxOverlay();
+          showToast('success', 'Reminder Scheduled', `"${title}" fires in ${afterBlocks} blocks.`);
+          refreshReminders();
+        }
+      });
+    } catch (err) {
+      hideTxOverlay();
+      showToast('error', 'Transaction Failed', err.message);
+    }
+    ── IMPLEMENTATION END ── */
+
+    // DEMO only:
+    showTxOverlay('Scheduling reminder…');
+    setTimeout(() => {
+      hideTxOverlay();
+      showToast('success', 'Reminder Scheduled', `"${title}" fires in ${afterBlocks} blocks.`);
+      document.getElementById('reminder-title').value = '';
+    }, 1800);
+  }
+
+  /* ──────────────────────────────────────────────────
+     CANCEL REMINDER
+     IMPLEMENTATION: replace body with real sails-js call
+  ────────────────────────────────────────────────── */
+  async function handleCancel(id) {
+    if (!selectedAccount) {
+      showToast('error', 'No Wallet', 'Please connect your wallet first.');
+      return;
+    }
+
+    /* ── IMPLEMENTATION START ──────────────────────────────────
+    showTxOverlay('Canceling reminder…');
+    try {
+      const tx = program.functions.CancelReminder.encodeCall(BigInt(id));
+      const extrinsic = api.message.send({
+        destination: PROGRAM_ID,
+        payload: tx,
+        gasLimit: 10_000_000_000n,
+        value: 0,
+      });
+      await extrinsic.signAndSend(selectedAccount, ({ status }) => {
+        if (status.isInBlock) {
+          hideTxOverlay();
+          showToast('info', 'Reminder Canceled', `Reminder #${id} has been canceled.`);
+          refreshReminders();
+        }
+      });
+    } catch (err) {
+      hideTxOverlay();
+      showToast('error', 'Transaction Failed', err.message);
+    }
+    ── IMPLEMENTATION END ── */
+
+    // DEMO only:
+    showTxOverlay('Canceling reminder…');
+    setTimeout(() => {
+      hideTxOverlay();
+      const card = document.querySelector(`[data-id="${id}"]`);
+      if (card) {
+        card.dataset.status = 'canceled';
+        card.className = 'reminder-card canceled';
+        const badge = card.querySelector('.status-badge');
+        badge.className = 'status-badge canceled';
+        badge.innerHTML = '<span class="status-dot"></span>Canceled';
+        const cancelBtn = card.querySelector('.cancel-btn');
+        if (cancelBtn) cancelBtn.remove();
+        const actionArea = card.querySelector('.reminder-actions');
+        if (actionArea) actionArea.innerHTML = '<span style="font-size:10px;color:var(--text-3)">CANCELED</span>';
+        const progress = card.querySelector('.progress-bar-wrapper');
+        if (progress) progress.remove();
+        const leftBar = card.style;
+      }
+      showToast('info', 'Reminder Canceled', `Reminder #${id} canceled.`);
+      updateStats();
+    }, 1200);
+  }
+
+  /* ──────────────────────────────────────────────────
+     UPDATE STATS COUNTERS
+  ────────────────────────────────────────────────── */
+  function updateStats() {
+    const cards    = document.querySelectorAll('.reminder-card');
+    let active=0, triggered=0, canceled=0;
+    cards.forEach(c => {
+      if (c.dataset.status === 'active')    active++;
+      if (c.dataset.status === 'triggered') triggered++;
+      if (c.dataset.status === 'canceled')  canceled++;
+    });
+    document.getElementById('count-active').textContent    = active;
+    document.getElementById('count-triggered').textContent = triggered;
+    document.getElementById('count-canceled').textContent  = canceled;
+  }
+
+  /* ──────────────────────────────────────────────────
+     TX OVERLAY
+  ────────────────────────────────────────────────── */
+  function showTxOverlay(msg) {
+    document.getElementById('tx-sub-label').textContent = msg || 'Waiting for confirmation…';
+    document.getElementById('tx-overlay').classList.add('show');
+  }
+
+  function hideTxOverlay() {
+    document.getElementById('tx-overlay').classList.remove('show');
+  }
+
+  /* ──────────────────────────────────────────────────
+     TOAST SYSTEM
+  ────────────────────────────────────────────────── */
+  function showToast(type, title, message, duration = 4000) {
+    const container = document.getElementById('toast-container');
+    const id = 'toast-' + Date.now();
+
+    const icons = {
+      success: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg>`,
+      error:   `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6"/><path d="M9 9l6 6"/></svg>`,
+      info:    `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>`,
+    };
+
+    const toast = document.createElement('div');
+    toast.className = `toast ${type}`;
+    toast.id = id;
+    toast.innerHTML = `
+      <span class="toast-icon">${icons[type] || icons.info}</span>
+      <div class="toast-body">
+        <div class="toast-title">${title}</div>
+        <div class="toast-msg">${message}</div>
+      </div>
+      <button class="toast-close" onclick="removeToast('${id}')">×</button>
+      <div class="toast-progress"><div class="toast-progress-fill"></div></div>
+    `;
+
+    container.appendChild(toast);
+    setTimeout(() => removeToast(id), duration);
+  }
+
+  function removeToast(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.style.opacity = '0';
+    el.style.transform = 'translateX(24px)';
+    el.style.transition = 'opacity 0.2s, transform 0.2s';
+    setTimeout(() => el.remove(), 220);
+  }
+
+  /* ──────────────────────────────────────────────────
+     INIT
+  ────────────────────────────────────────────────── */
+  updateBlockEstimate(120);
+  updateStats();
+
+  /* ── IMPLEMENTATION: on page load ──────────────────
+  (async () => {
+    const api = await GearApi.create({ providerAddress: RPC_URL });
+
+    // Subscribe to new blocks
+    api.rpc.chain.subscribeNewHeads((header) => {
+      currentBlock = header.number.toNumber();
+      document.getElementById('current-block').textContent = formatBlock(currentBlock);
+    });
+
+    // Load IDL and build typed program interface
+    const idlText = await fetch('/idl/block-reminder-board.idl').then(r => r.text());
+    const sails   = await Sails.new();
+    sails.setApi(api);
+    await sails.setProgramId(PROGRAM_ID);
+    await sails.parseIdl(idlText);
+    window.program = sails.services.ReminderBoard;
+
+    // Subscribe to program events for live notifications
+    api.query.system.events((events) => {
+      events.forEach(({ event }) => {
+        if (api.events.gear.UserMessageSent.is(event)) {
+          const { message } = event.data;
+          if (message.source.toHex() === PROGRAM_ID) {
+            // Decode and handle ReminderScheduled / ReminderTriggered / ReminderCanceled
+            // showToast / refreshReminders accordingly
+          }
+        }
+      });
+    });
+  })();
+  ── */
+</script>
+
+</body>
+</html>

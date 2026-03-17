@@ -1,0 +1,58 @@
+/// Lightweight DTO returned by list queries.
+type ReminderInfo = struct {
+  id: u64,
+  title: str,
+  trigger_block: u32,
+  status: ReminderStatus,
+};
+
+type ReminderStatus = enum {
+  Active,
+  Triggered,
+  Canceled,
+};
+
+constructor {
+  /// Constructor. `trigger_gas` is the gas budget forwarded to each delayed
+  /// self-trigger message. Recommended minimum: 5_000_000_000 (5 GGAS).
+  New : (trigger_gas: u64);
+};
+
+service ReminderBoard {
+  /// Cancel an active reminder owned by the caller.
+  CancelReminder : (reminder_id: u64) -> null;
+  /// Manually trigger an active reminder owned by the caller.
+  TriggerMyReminder : (reminder_id: u64) -> null;
+  /// Remove a reminder owned by the caller from storage (any status).
+  RemoveReminder : (reminder_id: u64) -> null;
+  /// Remove multiple reminders owned by the caller in one transaction.
+  RemoveBatch : (reminder_ids: vec u64) -> null;
+  /// Schedule a reminder to fire after `after_blocks` blocks.
+  /// Returns the new reminder ID.
+  /// The caller must attach enough gas to cover the `trigger_gas` deduction.
+  ScheduleReminder : (title: str, after_blocks: u32) -> u64;
+  /// Internal: called only by the program itself via the delayed self-message.
+  /// Any external caller panics at the source guard.
+  TriggerReminder : (reminder_id: u64) -> null;
+  /// Return the current block height as seen by the Gear runtime.
+  query CurrentBlock : () -> u32;
+  /// Return all reminders owned by the caller, in any status.
+  query ListMyReminders : () -> vec ReminderInfo;
+
+  events {
+    ReminderScheduled: struct {
+      id: u64,
+      owner: actor_id,
+      title: str,
+      trigger_block: u32,
+    };
+    ReminderTriggered: struct {
+      id: u64,
+      owner: actor_id,
+    };
+    ReminderCanceled: struct {
+      id: u64,
+      owner: actor_id,
+    };
+  }
+};

@@ -1,0 +1,9 @@
+[package]
+name = "block-reminder-board-tests"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+block-reminder-board = { path = "../program" }
+sails-rs = { version = "0.7", features = ["gtest"] }
+tokio = { version = "1", features = ["rt", "macros"] }
